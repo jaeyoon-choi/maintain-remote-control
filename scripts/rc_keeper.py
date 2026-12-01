@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep Remote Control connected for Claude Code sessions running in herdr panes.
+"""Keep Remote Control connected for Claude Code sessions in herdr or tmux panes.
 
 A session is watched once its Remote Control turns on after the first start of
 this script (sessions already connected at that moment are left alone). When a
@@ -19,6 +19,7 @@ import fcntl
 import glob
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -37,6 +38,7 @@ LOCK_FILE = os.path.join(STATE_DIR, "keeper.lock")
 TAKEOVER_FILE = os.path.join(STATE_DIR, "takeover.json")
 REQUESTS_FILE = os.path.join(STATE_DIR, "watch-requests.jsonl")
 HERDR = os.path.join(HOME, ".local", "bin", "herdr")
+TMUX = os.environ.get("RC_KEEPER_TMUX") or shutil.which("tmux") or "tmux"
 
 POLL_SEC = 5
 # How long to look for a disconnect notice before treating a drop as the
@@ -156,6 +158,118 @@ def agent_status(pane_id):
 
 def read_screen(pane_id):
     return herdr("pane", "read", pane_id, "--source", "visible", "--format", "text")
+
+
+def run(cmd, timeout=10):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)}: {r.stderr.strip()[:200]}")
+    return r.stdout
+
+
+def ancestors(pid):
+    out = []
+    while pid > 1:
+        fields = proc_stat_fields(pid)
+        if not fields:
+            break
+        pid = int(fields[1])
+        out.append(pid)
+    return out
+
+
+def proc_comm(pid):
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def proc_env(pid, name):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            data = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    for item in data.split("\0"):
+        if item.startswith(name + "="):
+            return item[len(name) + 1:]
+    return None
+
+
+def is_foreground(pid):
+    """True when pid's process group owns its terminal (pgrp == tpgid)."""
+    fields = proc_stat_fields(pid)
+    return bool(fields) and fields[2] == fields[5]
+
+
+class HerdrPane:
+    KEYS = {"enter": "enter", "backspace": "backspace"}
+
+    def __init__(self, pane_id):
+        self.ref = pane_id
+
+    def blocked(self):
+        return agent_status(self.ref) == "blocked"
+
+    def read(self):
+        return read_screen(self.ref)
+
+    def send_text(self, text):
+        herdr("pane", "send-text", self.ref, text)
+
+    def press(self, key, count=1):
+        herdr("pane", "send-keys", self.ref, *[self.KEYS[key]] * count)
+
+
+class TmuxPane:
+    KEYS = {"enter": "Enter", "backspace": "BSpace"}
+
+    def __init__(self, socket, pane_id):
+        self.socket, self.pane_id = socket, pane_id
+        self.ref = f"tmux {pane_id}"
+
+    def tmux(self, *args):
+        return run([TMUX, "-S", self.socket, *args])
+
+    def blocked(self):
+        # tmux cannot tell; a dialog hides the input box, and input_text() waits.
+        return False
+
+    def read(self):
+        return self.tmux("capture-pane", "-p", "-t", self.pane_id)
+
+    def send_text(self, text):
+        self.tmux("send-keys", "-t", self.pane_id, "-l", text)
+
+    def press(self, key, count=1):
+        self.tmux("send-keys", "-t", self.pane_id, *[self.KEYS[key]] * count)
+
+
+def locate(pid, cached=None):
+    """Return the pane where Claude pid runs in the foreground, or None.
+
+    The nearest multiplexer above pid decides, so tmux inside herdr (or the
+    other way round) types into the innermost one.
+    """
+    for parent in ancestors(pid):
+        comm = proc_comm(parent)
+        if comm.startswith("tmux"):
+            socket = (proc_env(pid, "TMUX") or "").split(",")[0]
+            if not socket or not is_foreground(pid):
+                return None
+            chain = {pid, *ancestors(pid)}
+            out = run([TMUX, "-S", socket, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}"])
+            for line in out.splitlines():
+                pane_id, pane_pid = line.split()
+                if int(pane_pid) in chain:
+                    return TmuxPane(socket, pane_id)
+            return None
+        if comm == "herdr":
+            ref = find_pane(pid, cached if cached and not cached.startswith("tmux") else None)
+            return HerdrPane(ref) if ref else None
+    return None
 
 
 def input_text(screen):
@@ -412,15 +526,17 @@ class Keeper:
             w.pop(f, None)
 
     def attempt(self, w):
-        pid = w["pid"]
-        pane = find_pane(pid, w.get("pane"))
+        try:
+            pane = locate(w["pid"], w.get("pane"))
+        except Exception as e:
+            # For example herdr refusing a keeper that runs outside herdr.
+            return self.wait(w, "cannot query the pane's herdr or tmux", f" ({e})")
         if not pane:
-            return self.wait(w, "Claude is not the foreground process of any herdr pane")
-        w["pane"] = pane
-        status = agent_status(pane)
-        if status == "blocked":
+            return self.wait(w, "Claude is not the foreground process of any herdr or tmux pane")
+        w["pane"] = pane.ref
+        if pane.blocked():
             return self.wait(w, "the session shows an approval or question dialog")
-        text = input_text(read_screen(pane))
+        text = input_text(pane.read())
         if text is None:
             return self.wait(w, "input box not found on screen (dialog or multi-line draft)")
         if text:
@@ -438,17 +554,17 @@ class Keeper:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
     def type_command(self, w, pane):
-        herdr("pane", "send-text", pane, COMMAND)
+        pane.send_text(COMMAND)
         time.sleep(0.8)
-        typed = input_text(read_screen(pane))
+        typed = input_text(pane.read())
         if typed != COMMAND:
             w["status"] = "held"
             event(f"ABORT {self.label(w)} input box shows {typed!r} after typing, left as is")
             return
         if self.bsid_now(w):
-            herdr("pane", "send-keys", pane, *["backspace"] * len(COMMAND))
+            pane.press("backspace", len(COMMAND))
             return
-        herdr("pane", "send-keys", pane, "enter")
+        pane.press("enter")
         w["attempts"] += 1
         self.clear_wait(w)
         w.update(status="verifying", sent_at=now(), verify_until=now() + VERIFY_SEC)
@@ -458,11 +574,11 @@ class Keeper:
         """Fallback when the transcript has no notice: the newest Remote Control
         line on screen must be a reconnect hint."""
         try:
-            pane = find_pane(w["pid"], w.get("pane"))
+            pane = locate(w["pid"], w.get("pane"))
             if not pane:
                 return False
-            w["pane"] = pane
-            for line in reversed(read_screen(pane).splitlines()):
+            w["pane"] = pane.ref
+            for line in reversed(pane.read().splitlines()):
                 if "Remote Control disconnected" in line:
                     return RECONNECT_HINT in line
                 if "/remote-control is active" in line:

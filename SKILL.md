@@ -7,13 +7,13 @@ description: Use when the user asks to keep Claude Code Remote Control connected
 
 ## Overview
 
-One session, the keeper session, runs `rc_keeper.py` in the background and tells the user what the script does, in the user's language. The script watches two kinds of Claude Code sessions in herdr panes: every session whose Remote Control the user turns on after the keeper's first start, and the keeper session itself. When a watched session drops with a "run /remote-control to reconnect" notice, the script types `/remote-control` into that session's pane.
+One session, the keeper session, runs `rc_keeper.py` in the background and tells the user what the script does, in the user's language. The script watches two kinds of Claude Code sessions in herdr or tmux panes: every session whose Remote Control the user turns on after the keeper's first start, and the keeper session itself. When a watched session drops with a "run /remote-control to reconnect" notice, the script types `/remote-control` into that session's pane.
 
 The keeper session is the one named `maintain-remote-control`, or a session the user explicitly asks to take the duty. Any other session that loads this skill only runs `--status` and `--watch`.
 
 ## Dedicated session
 
-The user keeps one session for this duty. Start it in a herdr pane:
+The user keeps one session for this duty. Start it in a herdr pane or a tmux window. The herdr CLI works only from inside herdr, so a keeper outside herdr cannot reconnect sessions in herdr panes. tmux works from anywhere, because the script finds each session's tmux socket in its `TMUX` variable.
 
 ```bash
 claude -n maintain-remote-control --remote-control maintain-remote-control
@@ -25,7 +25,7 @@ Then run `/maintain-remote-control` in it. `--remote-control <name>` turns Remot
 
 `KEEPER` below is `~/.claude/skills/maintain-remote-control/scripts/rc_keeper.py`.
 
-1. Run `test "${HERDR_ENV:-}" = 1`. If it fails, tell the user that this session is not inside herdr and stop.
+1. Run `test "${HERDR_ENV:-}" = 1`. If it fails, tell the user that this session is not inside herdr, so only sessions in tmux panes can be reconnected, and go on.
 2. Run `python3 -I KEEPER --status`. Note `N`, the `events.log` line count, and whether the keeper runs for THIS session.
 3. Arm Monitor on `tail -n +<N+1> -F ~/.local/state/maintain-remote-control/events.log` with `timeout_ms: 1800000`. Remember `N + 1` as the first line this Monitor delivers.
 4. If the keeper runs for THIS session, go to step 5. Otherwise start it with Bash `run_in_background: true`: `exec python3 -I -u KEEPER --takeover`. `--takeover` stops a keeper that another session runs and starts in its place. The state file keeps the baseline and the watch list. The Monitor then delivers `START ... under session '<this session>'`.
@@ -57,7 +57,7 @@ To load a changed script, run the step 4 command even when the keeper already ru
 | `DROP`, `LOST`, `SENT` | dropped with a reconnect hint, the script is reconnecting | nothing yet |
 | `CONNECTED` | back on; the line says how long it was off, and the remote session id is usually unchanged | one line |
 | `FAIL` | the attempt did not reconnect; retries after 1, 2, 5, 10, then every 15 min | per session, the first FAIL, then at most one per hour |
-| `WAIT` | pane not ready: draft in the input box, a dialog, Claude not in the foreground, or no herdr pane | the first WAIT, and the `still waiting after 10 min` line with what to clear |
+| `WAIT` | pane not ready: draft in the input box, a dialog, Claude not in the foreground, no herdr or tmux pane, or herdr unreachable from this session | the first WAIT, and the `still waiting after 10 min` line with what to clear |
 | `NEEDLOGIN` | login expired | run `/login` in that session, then `/remote-control` if it stays off |
 | `HELD` | ended elsewhere, or another process on this machine holds the same conversation | the notice; no action |
 | `USEROFF` | off without a notice, taken as the user's choice | one line |
@@ -69,7 +69,8 @@ To load a changed script, run the step 4 command even when the keeper already ru
 
 - **Off signal:** `bridgeSessionId` in `~/.claude/sessions/<pid>.json` turns null. The status line's `📡 RC off` reads the same field.
 - **Reason:** the newest `system`/`informational` transcript entry that starts with `Remote Control disconnected` or `Remote Control not started here`. If none appears within 60 seconds, the script looks for the reconnect hint on the pane's screen and otherwise records `USEROFF`.
-- **Checks before typing:** Claude is the pane's foreground process, herdr does not report `blocked`, the input box is one empty line, and `bridgeSessionId` is still null.
+- **Pane:** the nearest herdr or tmux server above the Claude process decides, so nested multiplexers type into the innermost one. herdr panes come from `herdr pane process-info`, and tmux panes from `tmux list-panes` on the socket in the session's `TMUX` variable.
+- **Checks before typing:** Claude is the pane's foreground process, herdr does not report `blocked` (tmux has no such report, but a dialog hides the input box), the input box is one empty line, and `bridgeSessionId` is still null.
 
 ## Cause of "kept dropping after each reconnect"
 
