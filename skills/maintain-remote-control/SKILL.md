@@ -1,6 +1,6 @@
 ---
 name: maintain-remote-control
-description: Use when the user asks to keep Claude Code Remote Control connected or to reconnect sessions whose /remote-control keeps dropping ("remote-control 끊김", "RC 유지", "끊기면 다시 연결", "이 세션도 유지해줘"), when the user runs /maintain-remote-control in the dedicated keeper session, or when this skill's keeper task or event monitor ends.
+description: Use when the user asks to keep Claude Code Remote Control connected or to reconnect sessions whose /remote-control keeps dropping ("remote-control 끊김", "RC 유지", "끊기면 다시 연결", "이 세션도 유지해줘"), when the user runs this skill in the dedicated keeper session, or when this skill's keeper task or event monitor ends.
 ---
 
 # Maintain Remote Control
@@ -19,11 +19,11 @@ The user keeps one session for this duty. Start it in a herdr pane or a tmux win
 claude -n maintain-remote-control --remote-control maintain-remote-control
 ```
 
-Then run `/maintain-remote-control` in it. `--remote-control <name>` turns Remote Control on at start, so the keeper also keeps its own session connected.
+Then run `/maintain-remote-control:maintain-remote-control` in it. `--remote-control <name>` turns Remote Control on at start, so the keeper also keeps its own session connected.
 
 ## Start procedure
 
-`KEEPER` below is `~/.claude/skills/maintain-remote-control/scripts/rc_keeper.py`.
+`KEEPER` below is `scripts/rc_keeper.py` in this skill's base directory, the path that Claude Code shows when it loads the skill. Use the absolute path, because the shell's working directory is elsewhere.
 
 1. Run `test "${HERDR_ENV:-}" = 1`. If it fails, tell the user that this session is not inside herdr, so only sessions in tmux panes can be reconnected, and go on.
 2. Run `python3 -I KEEPER --status`. Note `N`, the `events.log` line count, and whether the keeper runs for THIS session.

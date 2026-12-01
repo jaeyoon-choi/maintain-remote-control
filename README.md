@@ -1,12 +1,19 @@
 # maintain-remote-control
 
-Claude Code 대화형 세션의 Remote Control(`/remote-control`) 연결이 끊기면 다시 연결하는 Claude Code 스킬이다. 전용 세션 하나가 감시 스크립트를 띄우고, 사용자가 직접 연결한 세션과 전용 세션 자신의 연결 상태를 5초마다 확인한다. 연결이 끊긴 뒤 대화 기록에 재연결 안내가 남으면, 스크립트가 그 세션이 도는 herdr pane이나 tmux pane의 입력창에 `/remote-control`을 입력한다.
+Claude Code 대화형 세션의 Remote Control(`/remote-control`) 연결이 끊기면 다시 연결하는 Claude Code 플러그인이다. 전용 세션 하나가 감시 스크립트를 띄우고, Remote Control이 켜져 있는 모든 세션과 전용 세션 자신의 연결 상태를 5초마다 확인한다. 연결이 끊긴 뒤 대화 기록에 재연결 안내가 남으면, 스크립트가 그 세션이 도는 herdr pane이나 tmux pane의 입력창에 `/remote-control`을 입력한다.
 
 ## 설치
 
+Claude Code에서 마켓플레이스를 추가하고 플러그인을 설치한다.
+
 ```
-git clone https://github.com/jaeyoon-choi/maintain-remote-control.git ~/.claude/skills/maintain-remote-control
+/plugin marketplace add jaeyoon-choi/maintain-remote-control
+/plugin install maintain-remote-control@maintain-remote-control
 ```
+
+Claude Code를 다시 시작하면 스킬이 쓰인다. 갱신은 `/plugin marketplace update maintain-remote-control` 다음에 `/plugin update maintain-remote-control@maintain-remote-control`로 한다.
+
+스크립트를 고치며 쓰려면 마켓플레이스 대신 저장소를 `~/.claude/skills/maintain-remote-control`에 clone한다. Claude Code는 이 폴더를 `maintain-remote-control@skills-dir` 플러그인으로 자동으로 읽으므로, 고친 내용이 다음 세션부터 바로 반영된다. 두 방식을 함께 쓰면 같은 스킬이 두 번 뜨므로 하나만 쓴다.
 
 ## 사용
 
@@ -16,7 +23,7 @@ herdr pane이나 tmux 창에서 전용 세션을 띄운다. herdr 명령은 herd
 claude -n maintain-remote-control --remote-control maintain-remote-control
 ```
 
-그 세션에서 `/maintain-remote-control`을 입력하면 감시가 시작된다. 다른 세션이 감시를 맡고 있었으면 새 세션이 넘겨받고, 감시 목록은 그대로 이어진다. Remote Control이 켜져 있는 세션은 모두 감시하며, 꺼져 있는 세션을 연결하려면 전용 세션에 "X 세션도 유지해줘"라고 요청한다.
+그 세션에서 `/maintain-remote-control:maintain-remote-control`을 입력하면 감시가 시작된다. 다른 세션이 감시를 맡고 있었으면 새 세션이 넘겨받고, 감시 목록은 그대로 이어진다. Remote Control이 켜져 있는 세션은 모두 감시하며, 꺼져 있는 세션을 연결하려면 전용 세션에 "X 세션도 유지해줘"라고 요청한다.
 
 ## 필요한 것
 
@@ -24,14 +31,15 @@ claude -n maintain-remote-control --remote-control maintain-remote-control
 |---|---|
 | Claude Code | 감시 대상인 대화형 세션. 연결 상태는 `~/.claude/sessions/*.json`의 `bridgeSessionId`에서 읽는다 |
 | herdr 또는 tmux | 세션이 도는 pane 찾기, 화면 읽기, 키 입력. 중첩되어 있으면 Claude에 가장 가까운 쪽을 쓴다 |
-| Python 3 | `scripts/rc_keeper.py`. 표준 라이브러리만 쓴다 |
+| Python 3 | 감시 스크립트. 표준 라이브러리만 쓴다 |
 
 ## 구성
 
 | 경로 | 내용 |
 |---|---|
-| `SKILL.md` | 전용 세션의 시작 절차, 이벤트별 보고 규칙, 감지 방식 |
-| `scripts/rc_keeper.py` | 감시 스크립트. `--status`, `--watch`, `--takeover`를 지원한다 |
+| `.claude-plugin/` | 플러그인 정보(`plugin.json`)와 마켓플레이스 정보(`marketplace.json`) |
+| `skills/maintain-remote-control/SKILL.md` | 전용 세션의 시작 절차, 이벤트별 보고 규칙, 감지 방식 |
+| `skills/maintain-remote-control/scripts/rc_keeper.py` | 감시 스크립트. `--status`, `--watch`, `--takeover`를 지원한다 |
 
 ## 알아 둘 것
 

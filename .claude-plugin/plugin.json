@@ -1,0 +1,17 @@
+{
+  "name": "maintain-remote-control",
+  "description": "Keeps Claude Code Remote Control connected. A dedicated session watches every session that has Remote Control on and types /remote-control into its herdr or tmux pane when it drops.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Jaeyoon Choi"
+  },
+  "homepage": "https://github.com/jaeyoon-choi/maintain-remote-control",
+  "repository": "https://github.com/jaeyoon-choi/maintain-remote-control",
+  "license": "MIT",
+  "keywords": [
+    "remote-control",
+    "reconnect",
+    "herdr",
+    "tmux"
+  ]
+}
