@@ -16,7 +16,7 @@ herdr pane이나 tmux 창에서 전용 세션을 띄운다. herdr 명령은 herd
 claude -n maintain-remote-control --remote-control maintain-remote-control
 ```
 
-그 세션에서 `/maintain-remote-control`을 입력하면 감시가 시작된다. 다른 세션이 감시를 맡고 있었으면 새 세션이 넘겨받고, 감시 목록은 그대로 이어진다. 처음부터 연결되어 있던 세션을 감시에 더하려면 전용 세션에 "X 세션도 유지해줘"라고 요청한다.
+그 세션에서 `/maintain-remote-control`을 입력하면 감시가 시작된다. 다른 세션이 감시를 맡고 있었으면 새 세션이 넘겨받고, 감시 목록은 그대로 이어진다. Remote Control이 켜져 있는 세션은 모두 감시하며, 꺼져 있는 세션을 연결하려면 전용 세션에 "X 세션도 유지해줘"라고 요청한다.
 
 ## 필요한 것
 
@@ -35,7 +35,7 @@ claude -n maintain-remote-control --remote-control maintain-remote-control
 
 ## 알아 둘 것
 
-- 상태와 이벤트 기록은 `~/.local/state/maintain-remote-control/`에 둔다. 감시를 처음 시작할 때 이미 연결되어 있던 세션은 감시하지 않는다.
+- 상태와 이벤트 기록은 `~/.local/state/maintain-remote-control/`에 둔다. 사용자가 직접 끈 것으로 보이는 세션(끊김 안내 없이 꺼진 세션)은 다시 연결하지 않는다.
 - `/remote-control`은 연결된 세션에서 입력하면 연결을 끊는 토글 명령이다. 그래서 스크립트는 입력 직전에 연결 상태를 다시 확인하고, 감시 스크립트는 한 번에 하나만 돈다.
 - 스크립트는 입력창이 비어 있고 대화상자가 없을 때만 입력한다. 작성 중인 글이 있으면 기다린다.
 - Claude Code 2.1.333에서 확인했다. 세션 상태 파일의 형식이나 입력창의 화면 모양이 바뀌면 스크립트는 입력하지 않고 대기 상태에 머문다.

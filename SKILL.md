@@ -7,7 +7,7 @@ description: Use when the user asks to keep Claude Code Remote Control connected
 
 ## Overview
 
-One session, the keeper session, runs `rc_keeper.py` in the background and tells the user what the script does, in the user's language. The script watches two kinds of Claude Code sessions in herdr or tmux panes: every session whose Remote Control the user turns on after the keeper's first start, and the keeper session itself. When a watched session drops with a "run /remote-control to reconnect" notice, the script types `/remote-control` into that session's pane.
+One session, the keeper session, runs `rc_keeper.py` in the background and tells the user what the script does, in the user's language. The script watches every Claude Code session in herdr or tmux panes whose Remote Control is on, or turns on later, including the keeper session itself. When a watched session drops with a "run /remote-control to reconnect" notice, the script types `/remote-control` into that session's pane.
 
 The keeper session is the one named `maintain-remote-control`, or a session the user explicitly asks to take the duty. Any other session that loads this skill only runs `--status` and `--watch`.
 
@@ -28,7 +28,7 @@ Then run `/maintain-remote-control` in it. `--remote-control <name>` turns Remot
 1. Run `test "${HERDR_ENV:-}" = 1`. If it fails, tell the user that this session is not inside herdr, so only sessions in tmux panes can be reconnected, and go on.
 2. Run `python3 -I KEEPER --status`. Note `N`, the `events.log` line count, and whether the keeper runs for THIS session.
 3. Arm Monitor on `tail -n +<N+1> -F ~/.local/state/maintain-remote-control/events.log` with `timeout_ms: 1800000`. Remember `N + 1` as the first line this Monitor delivers.
-4. If the keeper runs for THIS session, go to step 5. Otherwise start it with Bash `run_in_background: true`: `exec python3 -I -u KEEPER --takeover`. `--takeover` stops a keeper that another session runs and starts in its place. The state file keeps the baseline and the watch list. The Monitor then delivers `START ... under session '<this session>'`.
+4. If the keeper runs for THIS session, go to step 5. Otherwise start it with Bash `run_in_background: true`: `exec python3 -I -u KEEPER --takeover`. `--takeover` stops a keeper that another session runs and starts in its place. The state file keeps the watch list. The Monitor then delivers `START ... under session '<this session>'`.
 5. Tell the user in one or two lines which sessions are watched.
 
 To load a changed script, run the step 4 command even when the keeper already runs for THIS session.
@@ -42,10 +42,9 @@ To load a changed script, run the step 4 command even when the keeper already ru
 
 ## User requests
 
-- **Add a session** ("X 세션도 유지해줘"): run `python3 -I KEEPER --watch "<session name or pid>"`. If that session is off, the keeper connects it, also when it was left alone before (USEROFF, HELD, NEEDLOGIN). An error lists the live session names. Add sessions only when the user asks.
-- **A session was connected before the keeper's first start:** it is not watched. `--watch` adds it, and so does the user running `/remote-control` there by hand after it has been off for 30 seconds.
+- **Connect a session that is off** ("X 세션도 유지해줘"): run `python3 -I KEEPER --watch "<session name or pid>"`. The keeper connects it, also when it was left alone before (USEROFF, HELD, NEEDLOGIN). An error lists the live session names. Do this only when the user asks, because a session that is off may be off on purpose.
 - **The user is on the phone:** a session whose Remote Control is off cannot be reached from the phone. A draft in its input box, an `ABORT`, or a `NEEDLOGIN` needs the terminal; say so.
-- **New baseline:** delete `state.json` only when the user asks for it, because that also clears the watch list.
+- **Reset:** delete `state.json` only when the user asks for it. Sessions that are off then drop out of the watch list.
 
 ## Events and what to tell the user
 

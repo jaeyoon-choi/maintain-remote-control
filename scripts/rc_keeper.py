@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Keep Remote Control connected for Claude Code sessions in herdr or tmux panes.
 
-A session is watched once its Remote Control turns on after the first start of
-this script (sessions already connected at that moment are left alone). When a
+Every session whose Remote Control is on, or turns on later, is watched. When a
 watched session drops with a "run /remote-control to reconnect" notice, the
 script types /remote-control into the session's pane.
 
@@ -47,7 +46,6 @@ NOTICE_GRACE_SEC = 60
 VERIFY_SEC = 45
 WAIT_RETRY_SEC = 20
 BACKOFF_SEC = [60, 120, 300, 600, 900]
-BASELINE_CLEAR_SEC = 30
 WAIT_REMIND_SEC = 600
 TAKEOVER_TIMEOUT_SEC = 20
 COMMAND = "/remote-control"
@@ -341,14 +339,14 @@ def classify(content):
 
 class Keeper:
     def __init__(self, owner):
-        self.state = {"started_at": now(), "baseline": {}, "watched": {}}
+        self.state = {"started_at": now(), "watched": {}}
         self.fresh = True
         if os.path.exists(STATE_FILE):
             with open(STATE_FILE) as f:
                 self.state = json.load(f)
+            self.state.pop("baseline", None)
             self.fresh = False
         self.owner_key, self.owner_name = owner
-        self.off_since = {}
 
     def take_requests(self, sessions):
         """Watch the sessions that `--watch PID` asked for."""
@@ -368,7 +366,6 @@ class Keeper:
                 event(f"NOWATCH pid {pid} is not a live interactive Claude session")
                 continue
             d = sessions[key]
-            self.state["baseline"][key] = None
             w = watched.get(key)
             if w and (d["bridgeSessionId"] or w["status"] in ("dropped", "reconnecting", "verifying")):
                 event(f"WATCH {self.label(w)} already watched ({w['status']})")
@@ -405,35 +402,19 @@ class Keeper:
 
     def scan(self):
         sessions = read_sessions()
-        baseline = self.state["baseline"]
         watched = self.state["watched"]
         self.take_requests(sessions)
 
         for key, d in sessions.items():
             bsid = d["bridgeSessionId"]
-            if key not in baseline:
-                # Processes seen on the very first scan keep their current
-                # connection as the baseline; later processes start from none.
-                baseline[key] = bsid if self.fresh else None
-            # Once an unwatched baseline session stays off, forget its old id:
-            # a manual reconnect usually brings the same id back.
-            if key not in watched and bsid is None and baseline[key] is not None:
-                since = self.off_since.setdefault(key, now())
-                if now() - since >= BASELINE_CLEAR_SEC:
-                    baseline[key] = None
-                    self.off_since.pop(key)
-            else:
-                self.off_since.pop(key, None)
-            # The keeper's own session is watched even if it was already
-            # connected when the baseline was taken.
-            own = key == self.owner_key
-            if key not in watched and bsid and (bsid != baseline[key] or own):
+            # Every session that has Remote Control on is watched from then on.
+            if key not in watched and bsid:
                 watched[key] = {
                     "pid": d["pid"], "name": d.get("name", "?"), "status": "connected",
                     "bsid": bsid, "connected_seen": now(), "attempts": 0,
                 }
-                event(f"WATCH {self.label(watched[key])} connected {bsid}"
-                      f"{' (keeper session)' if own else ''}")
+                own = " (keeper session)" if key == self.owner_key else ""
+                event(f"WATCH {self.label(watched[key])} connected {bsid}{own}")
             if key in watched:
                 w = watched[key]
                 w["name"] = d.get("name", w["name"])
@@ -444,10 +425,6 @@ class Keeper:
             if key not in sessions:
                 event(f"GONE {self.label(watched[key])} process exited, stop watching")
                 del watched[key]
-        for key in list(baseline):
-            if key not in sessions:
-                del baseline[key]
-        self.fresh = False
         self.save()
 
     def step(self, w, bsid):
@@ -642,7 +619,7 @@ def status():
         lines = []
         print("events.log: 0 lines")
     if not os.path.exists(STATE_FILE):
-        print("no state yet (the first start takes the baseline)")
+        print("no state yet")
         return
     with open(STATE_FILE) as f:
         st = json.load(f)
@@ -745,7 +722,7 @@ def main():
     signal.signal(signal.SIGTERM, on_sigterm)
     took = f", took over from {describe(old)}" if old else ""
     event(f"START pid {os.getpid()} under session '{owner_name}' "
-          f"({'fresh baseline' if k.fresh else 'resumed state'}, watching {len(k.state['watched'])}{took})")
+          f"({'fresh state' if k.fresh else 'resumed state'}, watching {len(k.state['watched'])}{took})")
     while True:
         try:
             k.scan()
