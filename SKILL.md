@@ -1,0 +1,80 @@
+---
+name: maintain-remote-control
+description: Use when the user asks to keep Claude Code Remote Control connected or to reconnect sessions whose /remote-control keeps dropping ("remote-control 끊김", "RC 유지", "끊기면 다시 연결", "이 세션도 유지해줘"), when the user runs /maintain-remote-control in the dedicated keeper session, or when this skill's keeper task or event monitor ends.
+---
+
+# Maintain Remote Control
+
+## Overview
+
+One session, the keeper session, runs `rc_keeper.py` in the background and tells the user what the script does, in the user's language. The script watches two kinds of Claude Code sessions in herdr panes: every session whose Remote Control the user turns on after the keeper's first start, and the keeper session itself. When a watched session drops with a "run /remote-control to reconnect" notice, the script types `/remote-control` into that session's pane.
+
+The keeper session is the one named `maintain-remote-control`, or a session the user explicitly asks to take the duty. Any other session that loads this skill only runs `--status` and `--watch`.
+
+## Dedicated session
+
+The user keeps one session for this duty. Start it in a herdr pane:
+
+```bash
+claude -n maintain-remote-control --remote-control maintain-remote-control
+```
+
+Then run `/maintain-remote-control` in it. `--remote-control <name>` turns Remote Control on at start, so the keeper also keeps its own session connected.
+
+## Start procedure
+
+`KEEPER` below is `~/.claude/skills/maintain-remote-control/scripts/rc_keeper.py`.
+
+1. Run `test "${HERDR_ENV:-}" = 1`. If it fails, tell the user that this session is not inside herdr and stop.
+2. Run `python3 -I KEEPER --status`. Note `N`, the `events.log` line count, and whether the keeper runs for THIS session.
+3. Arm Monitor on `tail -n +<N+1> -F ~/.local/state/maintain-remote-control/events.log` with `timeout_ms: 1800000`. Remember `N + 1` as the first line this Monitor delivers.
+4. If the keeper runs for THIS session, go to step 5. Otherwise start it with Bash `run_in_background: true`: `exec python3 -I -u KEEPER --takeover`. `--takeover` stops a keeper that another session runs and starts in its place. The state file keeps the baseline and the watch list. The Monitor then delivers `START ... under session '<this session>'`.
+5. Tell the user in one or two lines which sessions are watched.
+
+To load a changed script, run the step 4 command even when the keeper already runs for THIS session.
+
+## Keeping it running
+
+- **Monitor expired:** run `--status` for the new count `M`. Read the lines from the Monitor's first line through `M` with `sed -n '<first>,<M>p' ~/.local/state/maintain-remote-control/events.log`, report those you have not reported yet, and arm the Monitor again from `M + 1`.
+- **Keeper task exited:** run `--status`. If the keeper runs for ANOTHER session, or a takeover by another session is in progress, that session took over: stop your Monitor with TaskStop, tell the user which session owns the duty now, and do nothing else. If the keeper is NOT running, read the task output, run step 4 once more, and report if it exits again.
+- **One keeper only:** start the keeper only with the step 4 command. Do not kill it by hand and do not run another copy of the script. Two keepers type `/remote-control` twice, and the second press disconnects the session.
+- **No typing by hand:** do not type `/remote-control` or anything else into another session's pane, and do not clear a draft in its input box. `/remote-control` toggles: on a connected session it disconnects. The script checks the state right before it types.
+
+## User requests
+
+- **Add a session** ("X 세션도 유지해줘"): run `python3 -I KEEPER --watch "<session name or pid>"`. If that session is off, the keeper connects it, also when it was left alone before (USEROFF, HELD, NEEDLOGIN). An error lists the live session names. Add sessions only when the user asks.
+- **A session was connected before the keeper's first start:** it is not watched. `--watch` adds it, and so does the user running `/remote-control` there by hand after it has been off for 30 seconds.
+- **The user is on the phone:** a session whose Remote Control is off cannot be reached from the phone. A draft in its input box, an `ABORT`, or a `NEEDLOGIN` needs the terminal; say so.
+- **New baseline:** delete `state.json` only when the user asks for it, because that also clears the watch list.
+
+## Events and what to tell the user
+
+| Event | Meaning | Tell the user |
+|---|---|---|
+| `START`, `STOP` | the keeper started, or stopped (`taken over by session X` on a takeover) | only a STOP that is not a takeover |
+| `WATCH` | the session is now watched | one line |
+| `NOWATCH` | a `--watch` target is not a live session | the line |
+| `DROP`, `LOST`, `SENT` | dropped with a reconnect hint, the script is reconnecting | nothing yet |
+| `CONNECTED` | back on; the line says how long it was off, and the remote session id is usually unchanged | one line |
+| `FAIL` | the attempt did not reconnect; retries after 1, 2, 5, 10, then every 15 min | per session, the first FAIL, then at most one per hour |
+| `WAIT` | pane not ready: draft in the input box, a dialog, Claude not in the foreground, or no herdr pane | the first WAIT, and the `still waiting after 10 min` line with what to clear |
+| `NEEDLOGIN` | login expired | run `/login` in that session, then `/remote-control` if it stays off |
+| `HELD` | ended elsewhere, or another process on this machine holds the same conversation | the notice; no action |
+| `USEROFF` | off without a notice, taken as the user's choice | one line |
+| `ABORT` | typed text did not land cleanly and was left in the input box | check that pane's input box |
+| `GONE` | the process exited | one line |
+| `ERROR` | exception in the script | the line, then investigate |
+
+## Detection details
+
+- **Off signal:** `bridgeSessionId` in `~/.claude/sessions/<pid>.json` turns null. The status line's `📡 RC off` reads the same field.
+- **Reason:** the newest `system`/`informational` transcript entry that starts with `Remote Control disconnected` or `Remote Control not started here`. If none appears within 60 seconds, the script looks for the reconnect hint on the pane's screen and otherwise records `USEROFF`.
+- **Checks before typing:** Claude is the pane's foreground process, herdr does not report `blocked`, the input box is one empty line, and `bridgeSessionId` is still null.
+
+## Cause of "kept dropping after each reconnect"
+
+Remote Control sends heartbeat POSTs while it keeps an event stream open. When heartbeats fail and the stream stays alive, the client rebuilds the transport (close code 4093). After three rebuilds in an hour, it gives up with this notice. A network that resets new connections to Anthropic causes this, for example a TLS-inspecting proxy. To check the current failure rate, count the `000` lines:
+
+```bash
+for i in $(seq 8); do curl -s -o /dev/null -w '%{http_code} %{time_appconnect}\n' --max-time 8 https://api.anthropic.com/; done
+```
