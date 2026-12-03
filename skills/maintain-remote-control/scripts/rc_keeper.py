@@ -36,7 +36,8 @@ EVENTS_FILE = os.path.join(STATE_DIR, "events.log")
 LOCK_FILE = os.path.join(STATE_DIR, "keeper.lock")
 TAKEOVER_FILE = os.path.join(STATE_DIR, "takeover.json")
 REQUESTS_FILE = os.path.join(STATE_DIR, "watch-requests.jsonl")
-HERDR = os.path.join(HOME, ".local", "bin", "herdr")
+HERDR = (os.environ.get("RC_KEEPER_HERDR") or shutil.which("herdr")
+         or os.path.join(HOME, ".local", "bin", "herdr"))
 TMUX = os.environ.get("RC_KEEPER_TMUX") or shutil.which("tmux") or "tmux"
 
 POLL_SEC = 5
