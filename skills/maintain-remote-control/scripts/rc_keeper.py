@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep Remote Control connected for Claude Code sessions in herdr or tmux panes.
+"""Keep Remote Control connected for Claude Code sessions in herdr, hc or tmux panes.
 
 Every session whose Remote Control is on, or turns on later, is watched. When a
 watched session drops with a "run /remote-control to reconnect" notice, the
@@ -39,6 +39,8 @@ REQUESTS_FILE = os.path.join(STATE_DIR, "watch-requests.jsonl")
 HERDR = (os.environ.get("RC_KEEPER_HERDR") or shutil.which("herdr")
          or os.path.join(HOME, ".local", "bin", "herdr"))
 TMUX = os.environ.get("RC_KEEPER_TMUX") or shutil.which("tmux") or "tmux"
+HC = (os.environ.get("RC_KEEPER_HC") or shutil.which("herdr-core") or shutil.which("hc")
+      or os.path.join(HOME, ".local", "bin", "herdr-core"))
 
 POLL_SEC = 5
 # How long to look for a disconnect notice before treating a drop as the
@@ -246,6 +248,52 @@ class TmuxPane:
         self.tmux("send-keys", "-t", self.pane_id, *[self.KEYS[key]] * count)
 
 
+class HcPane:
+    """A terminal of herdr-core (hc)."""
+
+    def __init__(self, address, status):
+        self.address, self.status = address, status
+        self.ref = f"hc {address}"
+
+    def blocked(self):
+        return self.status == "blocked"
+
+    def read(self):
+        return run([HC, "read", self.address])
+
+    def submit(self, text):
+        # hc pastes and presses Enter in one call, and refuses while a dialog is open.
+        run([HC, "send", self.address, text], timeout=15)
+
+
+def hc_json(*args):
+    return json.loads(run([HC, *args, "--json"]))
+
+
+def hc_terminal(pid, cached=None):
+    """Return the hc terminal whose foreground process is pid, or None."""
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        cwd = None
+    live = [t for t in hc_json("ls")["terminals"] if t.get("state") == "live"]
+    order = [cached] if cached else []
+    order += [t["address"] for t in live if t.get("cwd") == cwd]
+    order += [t["address"] for t in live]
+    seen = set()
+    for address in order:
+        if address in seen:
+            continue
+        seen.add(address)
+        try:
+            term = hc_json("get", address)
+        except Exception:
+            continue
+        if (term.get("foreground") or {}).get("pid") == pid:
+            return HcPane(address, (term.get("status") or {}).get("state"))
+    return None
+
+
 def locate(pid, cached=None):
     """Return the pane where Claude pid runs in the foreground, or None.
 
@@ -254,6 +302,9 @@ def locate(pid, cached=None):
     """
     for parent in ancestors(pid):
         comm = proc_comm(parent)
+        if comm == "herdr-core":
+            hc_cached = cached[3:] if cached and cached.startswith("hc ") else None
+            return hc_terminal(pid, hc_cached)
         if comm.startswith("tmux"):
             socket = (proc_env(pid, "TMUX") or "").split(",")[0]
             if not socket or not is_foreground(pid):
@@ -266,7 +317,8 @@ def locate(pid, cached=None):
                     return TmuxPane(socket, pane_id)
             return None
         if comm == "herdr":
-            ref = find_pane(pid, cached if cached and not cached.startswith("tmux") else None)
+            herdr_cached = cached if cached and not cached.startswith(("tmux", "hc ")) else None
+            ref = find_pane(pid, herdr_cached)
             return HerdrPane(ref) if ref else None
     return None
 
@@ -508,9 +560,9 @@ class Keeper:
             pane = locate(w["pid"], w.get("pane"))
         except Exception as e:
             # For example herdr refusing a keeper that runs outside herdr.
-            return self.wait(w, "cannot query the pane's herdr or tmux", f" ({e})")
+            return self.wait(w, "cannot query the pane's herdr, hc or tmux", f" ({e})")
         if not pane:
-            return self.wait(w, "Claude is not the foreground process of any herdr or tmux pane")
+            return self.wait(w, "Claude is not the foreground process of any herdr, hc or tmux pane")
         w["pane"] = pane.ref
         if pane.blocked():
             return self.wait(w, "the session shows an approval or question dialog")
@@ -528,21 +580,26 @@ class Keeper:
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
         try:
             self.type_command(w, pane)
+        except Exception as e:
+            return self.wait(w, "typing failed", f" ({e})")
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
     def type_command(self, w, pane):
-        pane.send_text(COMMAND)
-        time.sleep(0.8)
-        typed = input_text(pane.read())
-        if typed != COMMAND:
-            w["status"] = "held"
-            event(f"ABORT {self.label(w)} input box shows {typed!r} after typing, left as is")
-            return
-        if self.bsid_now(w):
-            pane.press("backspace", len(COMMAND))
-            return
-        pane.press("enter")
+        if isinstance(pane, HcPane):
+            pane.submit(COMMAND)
+        else:
+            pane.send_text(COMMAND)
+            time.sleep(0.8)
+            typed = input_text(pane.read())
+            if typed != COMMAND:
+                w["status"] = "held"
+                event(f"ABORT {self.label(w)} input box shows {typed!r} after typing, left as is")
+                return
+            if self.bsid_now(w):
+                pane.press("backspace", len(COMMAND))
+                return
+            pane.press("enter")
         w["attempts"] += 1
         self.clear_wait(w)
         w.update(status="verifying", sent_at=now(), verify_until=now() + VERIFY_SEC)

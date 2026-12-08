@@ -1,6 +1,6 @@
 # maintain-remote-control
 
-Claude Code 대화형 세션의 Remote Control(`/remote-control`) 연결이 끊기면 다시 연결하는 Claude Code 플러그인이다. 전용 세션 하나가 감시 스크립트를 띄우고, Remote Control이 켜져 있는 모든 세션과 전용 세션 자신의 연결 상태를 5초마다 확인한다. 연결이 끊긴 뒤 대화 기록에 재연결 안내가 남으면, 스크립트가 그 세션이 도는 herdr pane이나 tmux pane의 입력창에 `/remote-control`을 입력한다.
+Claude Code 대화형 세션의 Remote Control(`/remote-control`) 연결이 끊기면 다시 연결하는 Claude Code 플러그인이다. 전용 세션 하나가 감시 스크립트를 띄우고, Remote Control이 켜져 있는 모든 세션과 전용 세션 자신의 연결 상태를 5초마다 확인한다. 연결이 끊긴 뒤 대화 기록에 재연결 안내가 남으면, 스크립트가 그 세션이 도는 herdr pane, hc(herdr-core) 터미널, tmux pane의 입력창에 `/remote-control`을 입력한다.
 
 ## 설치
 
@@ -17,7 +17,7 @@ Claude Code를 다시 시작하면 스킬이 쓰인다. 갱신은 `/plugin marke
 
 ## 사용
 
-herdr pane이나 tmux 창에서 전용 세션을 띄운다. herdr 명령은 herdr 안에서만 동작하므로, herdr에서 도는 세션까지 다시 연결하려면 전용 세션도 herdr 안에 둔다.
+herdr pane, hc 터미널, tmux 창 가운데 한 곳에서 전용 세션을 띄운다. herdr 명령은 herdr 안에서만 동작하므로, herdr에서 도는 세션까지 다시 연결하려면 전용 세션도 herdr 안에 둔다. hc와 tmux는 어디서 띄워도 된다.
 
 ```
 claude -n maintain-remote-control --remote-control maintain-remote-control
@@ -30,7 +30,7 @@ claude -n maintain-remote-control --remote-control maintain-remote-control
 | 도구 | 쓰는 곳 |
 |---|---|
 | Claude Code | 감시 대상인 대화형 세션. 연결 상태는 `~/.claude/sessions/*.json`의 `bridgeSessionId`에서 읽는다 |
-| herdr 또는 tmux | 세션이 도는 pane 찾기, 화면 읽기, 키 입력. 중첩되어 있으면 Claude에 가장 가까운 쪽을 쓴다 |
+| herdr, hc(herdr-core), tmux 중 하나 | 세션이 도는 pane 찾기, 화면 읽기, 키 입력. 중첩되어 있으면 Claude에 가장 가까운 쪽을 쓴다 |
 | Python 3 | 감시 스크립트. 표준 라이브러리만 쓴다 |
 
 ## 구성
