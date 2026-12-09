@@ -249,7 +249,13 @@ class TmuxPane:
 
 
 class HcPane:
-    """A terminal of herdr-core (hc)."""
+    """A terminal of herdr-core (hc).
+
+    Types with `hc keys`, one key per character. `hc send` would wrap the text
+    in an <hc from=...> tag for an agent terminal, and Claude Code then takes
+    it as a chat message instead of a slash command.
+    """
+    KEYS = {"enter": "enter", "backspace": "backspace"}
 
     def __init__(self, address, status):
         self.address, self.status = address, status
@@ -261,9 +267,13 @@ class HcPane:
     def read(self):
         return run([HC, "read", self.address])
 
-    def submit(self, text):
-        # hc pastes and presses Enter in one call, and refuses while a dialog is open.
-        run([HC, "send", self.address, text], timeout=15)
+    def send_text(self, text):
+        # Only characters that are also hc key names (letters, digits, / and -).
+        assert all(c.isalnum() or c in "/-" for c in text), text
+        run([HC, "keys", self.address, *text])
+
+    def press(self, key, count=1):
+        run([HC, "keys", self.address, *[self.KEYS[key]] * count])
 
 
 def hc_json(*args):
@@ -420,7 +430,12 @@ class Keeper:
                 continue
             d = sessions[key]
             w = watched.get(key)
-            if w and (d["bridgeSessionId"] or w["status"] in ("dropped", "reconnecting", "verifying")):
+            if w and not d["bridgeSessionId"] and w["status"] == "reconnecting":
+                # The user asked: skip the rest of the backoff.
+                w.update(attempts=0, next_try=now())
+                event(f"WATCH {self.label(w)} already watched; retrying now on request")
+                continue
+            if w and (d["bridgeSessionId"] or w["status"] in ("dropped", "verifying")):
                 event(f"WATCH {self.label(w)} already watched ({w['status']})")
                 continue
             if not w:
@@ -586,20 +601,17 @@ class Keeper:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
     def type_command(self, w, pane):
-        if isinstance(pane, HcPane):
-            pane.submit(COMMAND)
-        else:
-            pane.send_text(COMMAND)
-            time.sleep(0.8)
-            typed = input_text(pane.read())
-            if typed != COMMAND:
-                w["status"] = "held"
-                event(f"ABORT {self.label(w)} input box shows {typed!r} after typing, left as is")
-                return
-            if self.bsid_now(w):
-                pane.press("backspace", len(COMMAND))
-                return
-            pane.press("enter")
+        pane.send_text(COMMAND)
+        time.sleep(0.8)
+        typed = input_text(pane.read())
+        if typed != COMMAND:
+            w["status"] = "held"
+            event(f"ABORT {self.label(w)} input box shows {typed!r} after typing, left as is")
+            return
+        if self.bsid_now(w):
+            pane.press("backspace", len(COMMAND))
+            return
+        pane.press("enter")
         w["attempts"] += 1
         self.clear_wait(w)
         w.update(status="verifying", sent_at=now(), verify_until=now() + VERIFY_SEC)

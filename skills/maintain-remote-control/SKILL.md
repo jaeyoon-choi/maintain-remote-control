@@ -68,7 +68,7 @@ To load a changed script, run the step 4 command even when the keeper already ru
 
 - **Off signal:** `bridgeSessionId` in `~/.claude/sessions/<pid>.json` turns null. The status line's `📡 RC off` reads the same field.
 - **Reason:** the newest `system`/`informational` transcript entry that starts with `Remote Control disconnected` or `Remote Control not started here`. If none appears within 60 seconds, the script looks for the reconnect hint on the pane's screen and otherwise records `USEROFF`.
-- **Pane:** the nearest herdr, herdr-core or tmux server above the Claude process decides, so nested multiplexers type into the innermost one. herdr panes come from `herdr pane process-info`, hc terminals from `hc get` (its foreground pid), and tmux panes from `tmux list-panes` on the socket in the session's `TMUX` variable. In hc the script types with `hc send`, which pastes and presses Enter in one call and refuses while a dialog is open.
+- **Pane:** the nearest herdr, herdr-core or tmux server above the Claude process decides, so nested multiplexers type into the innermost one. herdr panes come from `herdr pane process-info`, hc terminals from `hc get` (its foreground pid), and tmux panes from `tmux list-panes` on the socket in the session's `TMUX` variable. In hc the script types with `hc keys`, one key per character, because `hc send` wraps text for an agent terminal in an `<hc from=...>` tag that Claude Code takes as a chat message.
 - **Checks before typing:** Claude is the pane's foreground process, herdr does not report `blocked` (tmux has no such report, but a dialog hides the input box), the input box is one empty line, and `bridgeSessionId` is still null.
 
 ## Cause of "kept dropping after each reconnect"
