@@ -7,7 +7,7 @@ description: Use when the user asks to keep Claude Code Remote Control connected
 
 ## Overview
 
-One session, the keeper session, runs `rc_keeper.py` in the background and tells the user what the script does, in the user's language. The script watches every Claude Code session in herdr, hc (herdr-core) or tmux panes whose Remote Control is on, or turns on later, including the keeper session itself. When a watched session drops with a "run /remote-control to reconnect" notice, the script types `/remote-control` into that session's pane.
+One keeper runs `rc_keeper.py`: the systemd user service when it is installed, otherwise the keeper session as a background task. The keeper session tells the user what the script does, in the user's language. The script watches every Claude Code session in herdr, hc (herdr-core) or tmux panes whose Remote Control is on, or turns on later, including the keeper session itself. When a watched session drops with a "run /remote-control to reconnect" notice, the script types `/remote-control` into that session's pane.
 
 The keeper session is the one named `maintain-remote-control`, or a session the user explicitly asks to take the duty. Any other session that loads this skill only runs `--status` and `--watch`.
 
@@ -21,6 +21,10 @@ claude -n maintain-remote-control --remote-control maintain-remote-control
 
 Then run `/maintain-remote-control:maintain-remote-control` in it. `--remote-control <name>` turns Remote Control on at start, so the keeper also keeps its own session connected.
 
+## systemd user service
+
+Install it once with `python3 -I KEEPER --install-service` (KEEPER is defined in the next section). The service starts at login, comes back 10 seconds after a crash, and belongs to no Claude session. Session restarts, reboots, and Claude Code stopping background tasks when memory runs low therefore do not stop it. `--uninstall-service` removes it. The unit names the script's path at install time, so run `--install-service` again after a plugin update moves the script.
+
 ## Start procedure
 
 `KEEPER` below is `scripts/rc_keeper.py` in this skill's base directory, the path that Claude Code shows when it loads the skill. Use the absolute path, because the shell's working directory is elsewhere.
@@ -28,15 +32,15 @@ Then run `/maintain-remote-control:maintain-remote-control` in it. `--remote-con
 1. Run `test "${HERDR_ENV:-}" = 1`. If it fails, tell the user that this session is not inside herdr, so only sessions in hc terminals and tmux panes can be reconnected, and go on.
 2. Run `python3 -I KEEPER --status`. Note `N`, the `events.log` line count, and whether the keeper runs for THIS session.
 3. Arm Monitor on `tail -n +<N+1> -F ~/.local/state/maintain-remote-control/events.log` with `timeout_ms: 1800000`. Remember `N + 1` as the first line this Monitor delivers.
-4. If the keeper runs for THIS session, go to step 5. Otherwise start it with Bash `run_in_background: true`: `exec python3 -I -u KEEPER --takeover`. `--takeover` stops a keeper that another session runs and starts in its place. The state file keeps the watch list. The Monitor then delivers `START ... under session '<this session>'`.
+4. If `--status` shows `systemd service: enabled`, do not start a keeper here: the script refuses with exit code 3. If the service is not `active`, run `systemctl --user restart maintain-remote-control`. Then go to step 5. Without the service, if the keeper runs for THIS session, go to step 5. Otherwise start it with Bash `run_in_background: true`: `exec python3 -I -u KEEPER --takeover`. `--takeover` stops a keeper that another session runs and starts in its place. The state file keeps the watch list. The Monitor then delivers `START ... under session '<this session>'`.
 5. Tell the user in one or two lines which sessions are watched.
 
-To load a changed script, run the step 4 command even when the keeper already runs for THIS session.
+To load a changed script, run `systemctl --user restart maintain-remote-control` when the service is installed. Without it, run the step 4 command even when the keeper already runs for THIS session.
 
 ## Keeping it running
 
 - **Monitor expired:** run `--status` for the new count `M`. Read the lines from the Monitor's first line through `M` with `sed -n '<first>,<M>p' ~/.local/state/maintain-remote-control/events.log`, report those you have not reported yet, and arm the Monitor again from `M + 1`.
-- **Keeper task exited:** run `--status`. If the keeper runs for ANOTHER session, or a takeover by another session is in progress, that session took over: stop your Monitor with TaskStop, tell the user which session owns the duty now, and do nothing else. If the keeper is NOT running, read the task output, run step 4 once more, and report if it exits again.
+- **Keeper task exited** (only without the service): run `--status`. If Claude Code stopped it because memory ran low, do not start it again on your own: report it and suggest the service. If the keeper runs for ANOTHER session, or a takeover by another session is in progress, that session took over: stop your Monitor with TaskStop, tell the user which session owns the duty now, and do nothing else. If the keeper is NOT running, read the task output, run step 4 once more, and report if it exits again.
 - **One keeper only:** start the keeper only with the step 4 command. Do not kill it by hand and do not run another copy of the script. Two keepers type `/remote-control` twice, and the second press disconnects the session.
 - **No typing by hand:** do not type `/remote-control` or anything else into another session's pane, and do not clear a draft in its input box. `/remote-control` toggles: on a connected session it disconnects. The script checks the state right before it types.
 

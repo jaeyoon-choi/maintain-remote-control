@@ -25,6 +25,8 @@ claude -n maintain-remote-control --remote-control maintain-remote-control
 
 그 세션에서 `/maintain-remote-control:maintain-remote-control`을 입력하면 감시가 시작된다. 다른 세션이 감시를 맡고 있었으면 새 세션이 넘겨받고, 감시 목록은 그대로 이어진다. Remote Control이 켜져 있는 세션은 모두 감시하며, 꺼져 있는 세션을 연결하려면 전용 세션에 "X 세션도 유지해줘"라고 요청한다.
 
+전용 세션의 백그라운드 작업으로 돌리면 그 세션이 다시 시작될 때 감시도 함께 꺼진다. 감시 스크립트를 systemd 사용자 서비스로 돌리면 이 문제가 없다. `python3 -I ~/.claude/skills/maintain-remote-control/skills/maintain-remote-control/scripts/rc_keeper.py --install-service`를 한 번 실행하며, 경로는 설치한 위치에 맞춘다. 서비스는 로그인할 때 자동으로 뜨고, Claude 세션이 다시 시작되거나 PC가 재부팅되어도 꺼지지 않는다. 이때 전용 세션은 감시 결과를 알려 주는 일만 한다.
+
 ## 필요한 것
 
 | 도구 | 쓰는 곳 |

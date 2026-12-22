@@ -12,6 +12,8 @@ Usage: rc_keeper.py             run the keeper (one instance per state dir)
        rc_keeper.py --takeover  stop the running keeper and run in its place
        rc_keeper.py --status    print whether it runs and what it watches
        rc_keeper.py --watch PID|NAME  ask the keeper to watch that session
+       rc_keeper.py --install-service    run the keeper as a systemd user service
+       rc_keeper.py --uninstall-service  remove that service
 """
 
 import fcntl
@@ -679,6 +681,8 @@ def status():
         print(f"keeper: running, {describe(keeper)} ({whose})")
     else:
         print("keeper: NOT running")
+    svc = service_state()
+    print(f"systemd service: {svc[0]}, {svc[1]}" if svc else "systemd service: not installed")
     if pending_takeover():
         print(f"takeover in progress by session '{pending_takeover()}'")
     if os.path.exists(EVENTS_FILE):
@@ -774,18 +778,80 @@ def on_sigterm(signum, frame):
     sys.exit(0)
 
 
+SERVICE = "maintain-remote-control"
+UNIT_PATH = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"),
+                         "systemd", "user", f"{SERVICE}.service")
+
+
+def under_systemd():
+    return bool(os.environ.get("INVOCATION_ID"))
+
+
+def service_state():
+    """Return (is-enabled, is-active) of the user service, or None if not installed."""
+    if not os.path.exists(UNIT_PATH):
+        return None
+
+    def ask(verb):
+        r = subprocess.run(["systemctl", "--user", verb, SERVICE], capture_output=True, text=True)
+        return r.stdout.strip() or r.stderr.strip()
+    return ask("is-enabled"), ask("is-active")
+
+
+def install_service():
+    # The unit names this script's real path, so a plugin update that moves
+    # the script needs another --install-service.
+    script = os.path.realpath(__file__)
+    unit = (
+        "[Unit]\n"
+        "Description=Keep Claude Code Remote Control connected (maintain-remote-control)\n\n"
+        "[Service]\n"
+        f'ExecStart="{sys.executable}" -I -u "{script}" --takeover\n'
+        "Restart=on-failure\n"
+        "RestartSec=10\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+    os.makedirs(os.path.dirname(UNIT_PATH), exist_ok=True)
+    with open(UNIT_PATH, "w") as f:
+        f.write(unit)
+    for verb in (["daemon-reload"], ["enable", SERVICE], ["restart", SERVICE]):
+        subprocess.run(["systemctl", "--user", *verb], check=True)
+    print(f"installed {UNIT_PATH}; it runs {script}")
+
+
+def uninstall_service():
+    subprocess.run(["systemctl", "--user", "disable", "--now", SERVICE], check=False)
+    if os.path.exists(UNIT_PATH):
+        os.remove(UNIT_PATH)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+    print(f"removed {UNIT_PATH}")
+
+
 def main():
     args = sys.argv[1:]
     if args == ["--status"]:
         return status()
     if len(args) == 2 and args[0] == "--watch":
         return request_watch(args[1])
+    if args == ["--install-service"]:
+        return install_service()
+    if args == ["--uninstall-service"]:
+        return uninstall_service()
     if args not in ([], ["--takeover"]):
         print(__doc__, file=sys.stderr)
         sys.exit(2)
+    svc = service_state()
+    if not under_systemd() and svc and svc[0] == "enabled":
+        # A session keeper would stop the service's keeper, and the service
+        # does not restart after a clean stop.
+        print(f"the systemd user service runs the keeper; use `systemctl --user restart {SERVICE}`",
+              file=sys.stderr)
+        sys.exit(3)
     os.makedirs(STATE_DIR, exist_ok=True)
     owner = owner_session(read_sessions())
-    owner_name = owner[1] or "no Claude session"
+    owner_name = owner[1] or ("systemd user service" if under_systemd() else "no Claude session")
+    owner = (owner[0], owner_name)
     global KEEPER
     lock, old = acquire_lock(owner, args == ["--takeover"])
     k = KEEPER = Keeper(owner)
