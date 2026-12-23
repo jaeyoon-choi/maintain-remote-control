@@ -20,10 +20,15 @@ import fcntl
 import glob
 import json
 import os
+import pty
+import re
+import select
 import shutil
 import signal
+import struct
 import subprocess
 import sys
+import termios
 import time
 import traceback
 from datetime import datetime
@@ -219,6 +224,9 @@ class HerdrPane:
     def read(self):
         return read_screen(self.ref)
 
+    def read_styled(self):
+        return herdr("pane", "read", self.ref, "--source", "visible", "--format", "ansi")
+
     def send_text(self, text):
         herdr("pane", "send-text", self.ref, text)
 
@@ -242,6 +250,9 @@ class TmuxPane:
 
     def read(self):
         return self.tmux("capture-pane", "-p", "-t", self.pane_id)
+
+    def read_styled(self):
+        return self.tmux("capture-pane", "-p", "-e", "-t", self.pane_id)
 
     def send_text(self, text):
         self.tmux("send-keys", "-t", self.pane_id, "-l", text)
@@ -269,6 +280,9 @@ class HcPane:
     def read(self):
         return run([HC, "read", self.address])
 
+    def read_styled(self):
+        return hc_observe(self.address)
+
     def send_text(self, text):
         # Only characters that are also hc key names (letters, digits, / and -).
         assert all(c.isalnum() or c in "/-" for c in text), text
@@ -280,6 +294,42 @@ class HcPane:
 
 def hc_json(*args):
     return json.loads(run([HC, *args, "--json"]))
+
+
+def hc_observe(address, timeout=5):
+    """Return the first paint of an hc terminal with its styling.
+
+    `hc read` gives plain text only. `hc attach --observe` never types or
+    resizes, but it needs a terminal of its own and first asks what kind.
+    """
+    term = hc_json("get", address)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HC_")}
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", term["rows"], term["cols"], 0, 0))
+    proc = subprocess.Popen([HC, "attach", "--observe", address], stdin=slave, stdout=slave,
+                            stderr=slave, env=env, start_new_session=True)
+    os.close(slave)
+    buf, answered, deadline = b"", False, time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            if not select.select([master], [], [], 0.2)[0]:
+                continue
+            try:
+                buf += os.read(master, 65536)
+            except OSError:
+                break
+            if not answered and b"\x1b[c" in buf:
+                os.write(master, b"\x1b[?62c")
+                buf, answered = b"", True
+            text = buf.decode("utf-8", "replace")
+            if answered and input_text(without_dim(text)) is not None:
+                return text
+        raise RuntimeError(f"no input box in the first paint of hc {address}")
+    finally:
+        # Close the pty before waiting: attach blocks on a full one.
+        proc.kill()
+        os.close(master)
+        proc.wait()
 
 
 def hc_terminal(pid, cached=None):
@@ -348,6 +398,52 @@ def input_text(screen):
                 and lines[i + 1].startswith("─")):
             return lines[i][1:].strip("  \t")
     return None
+
+
+ESCAPE = re.compile(r"\x1b(?:\[([0-9;:?<=>]*)[ -/]*([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]*[0-~])")
+
+
+def without_dim(ansi):
+    """Return styled screen text as plain text, leaving out dim characters."""
+    out, dim, pos = [], False, 0
+    for m in ESCAPE.finditer(ansi):
+        if not dim:
+            out.append(ansi[pos:m.start()])
+        else:
+            out.append("".join(c for c in ansi[pos:m.start()] if c in "\r\n"))
+        pos = m.end()
+        if m.group(2) != "m":
+            continue
+        codes = (m.group(1) or "0").split(";")
+        i = 0
+        while i < len(codes):
+            c = codes[i] or "0"
+            if c in ("38", "48", "58"):  # colors: 38;2;r;g;b or 38;5;n
+                i += {"2": 5, "5": 3}.get(codes[i + 1] if i + 1 < len(codes) else "", 1)
+                continue
+            if c == "2":
+                dim = True
+            elif c in ("0", "22"):
+                dim = False
+            i += 1
+    out.append("" if dim else ansi[pos:])
+    return "".join(out).replace("\r\n", "\n")
+
+
+def draft_text(pane):
+    """Return what the user typed in the input box, or None without a box.
+
+    Claude Code shows hints there in dim text (Try "..." in a new session).
+    When the styling cannot be read, any text counts as a draft.
+    """
+    text = input_text(pane.read())
+    if not text:
+        return text
+    try:
+        typed = input_text(without_dim(pane.read_styled()))
+    except Exception:
+        return text
+    return text if typed is None else typed
 
 
 def transcript_path(session_id):
@@ -583,7 +679,7 @@ class Keeper:
         w["pane"] = pane.ref
         if pane.blocked():
             return self.wait(w, "the session shows an approval or question dialog")
-        text = input_text(pane.read())
+        text = draft_text(pane)
         if text is None:
             return self.wait(w, "input box not found on screen (dialog or multi-line draft)")
         if text:
@@ -605,7 +701,7 @@ class Keeper:
     def type_command(self, w, pane):
         pane.send_text(COMMAND)
         time.sleep(0.8)
-        typed = input_text(pane.read())
+        typed = draft_text(pane)
         if typed != COMMAND:
             w["status"] = "held"
             event(f"ABORT {self.label(w)} input box shows {typed!r} after typing, left as is")
